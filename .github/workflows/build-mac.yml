@@ -1,0 +1,74 @@
+name: Build macOS DMG
+on:
+  workflow_dispatch:
+
+jobs:
+  build-mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries
+        run: cargo build --release -p openxer-desktop -p openxer-automation
+      - name: Package .app and .dmg
+        run: |
+          set -euo pipefail
+          VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          APP="OpenXER.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" dmgroot
+          cp target/release/OpenXER "$APP/Contents/MacOS/OpenXER"
+          cp target/release/openxer-cli "$APP/Contents/MacOS/openxer-cli"
+          chmod +x "$APP/Contents/MacOS/OpenXER" "$APP/Contents/MacOS/openxer-cli"
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md "$APP/Contents/Resources/"
+          cp automation/README.md "$APP/Contents/Resources/CLI-MCP.md"
+          # Icon
+          ICONSET=OpenXER.iconset
+          mkdir -p "$ICONSET"
+          gen() { sips -z "$2" "$2" assets/icons/openxer_256.png --out "$ICONSET/$1.png" >/dev/null; }
+          gen icon_16x16 16; gen "icon_16x16@2x" 32; gen icon_32x32 32; gen "icon_32x32@2x" 64
+          gen icon_128x128 128; gen "icon_128x128@2x" 256; gen icon_256x256 256; gen "icon_256x256@2x" 512
+          gen icon_512x512 512; gen "icon_512x512@2x" 1024
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/OpenXER.icns"
+          # Info.plist
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>OpenXER</string>
+            <key>CFBundleDisplayName</key><string>OpenXER</string>
+            <key>CFBundleExecutable</key><string>OpenXER</string>
+            <key>CFBundleIdentifier</key><string>org.openxer.desktop</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$VER</string>
+            <key>CFBundleVersion</key><string>$VER</string>
+            <key>CFBundleIconFile</key><string>OpenXER</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>LSApplicationCategoryType</key><string>public.app-category.business</string>
+          </dict>
+          </plist>
+          PLIST
+          codesign --force --sign - "$APP"
+          # DMG
+          cp -R "$APP" dmgroot/
+          ln -s /Applications dmgroot/Applications
+          cat > dmgroot/README.txt <<'TXT'
+          OpenXER $VER for macOS (Apple Silicon)
+
+          Install: drag OpenXER to Applications, then launch it from there.
+          First launch: this build is ad-hoc signed (no paid Apple Developer ID).
+          If Gatekeeper stops it, right-click OpenXER in Applications -> Open -> Open.
+
+          The CLI/MCP server ships inside the app:
+            /Applications/OpenXER.app/Contents/MacOS/openxer-cli mcp
+          TXT
+          hdiutil create -volname "OpenXER $VER" -srcfolder dmgroot -ov -format UDZO "OpenXER-$VER-macos-arm64.dmg"
+          shasum -a 256 "OpenXER-$VER-macos-arm64.dmg" > SHA256SUMS-mac.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openxer-mac-dmg
+          path: |
+            OpenXER-*-macos-arm64.dmg
+            SHA256SUMS-mac.txt
